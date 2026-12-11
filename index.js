@@ -19,13 +19,54 @@ export async function connectToMongoDB() {
     }
 }
 
-const db = client.db("pizzahub");
+const connectedClient = await connectToMongoDB()
+const db = connectedClient.db("pizzahub");
+const menu = db.collection("menu")
 
-await connectToMongoDB()
+
 
 app.get('/', (req, res) => {
     res.send('Hello World!');
 });
+
+//menu
+
+app.get('/menu', async (req, res) => {
+    const { search, category, location } = req.query;
+
+    const query = {
+        status: "approved",
+        isActive: true
+    };
+
+    if (search) {
+        query.name = { $regex: search, $options: "i" };
+    }
+
+    if (category) {
+        query.category = category;
+    }
+
+    if (location) {
+        query.location = location;
+    }
+
+    const result = await menu.find(query).toArray();
+
+    res.send(result);
+});
+
+
+
+
+
+
+
+
+
+
+
+
 
 app.listen(PORT, () => {
     console.log(`Example app listening on port ${PORT}`);
