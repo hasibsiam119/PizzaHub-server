@@ -305,8 +305,159 @@ app.post('/menu', verifyToken, verifyVendor, async (req, res) => {
     }
 });
 
+// get menu by vendor ID
+
+app.get('/menu/vendor/:vendorId', verifyToken, verifyVendor, async (req, res) => {
+    try {
+        const { vendorId } = req.params;
+
+        if (!ObjectId.isValid(vendorId)) {
+            return res.status(400).send({ message: "Invalid vendor ID" });
+        }
+
+        
+        const vendor = await users.findOne({ email: req.user.email });
+
+        if (!vendor || vendor._id.toString() !== vendorId) {
+            return res.status(403).send({ message: "Forbidden access" });
+        }
+
+        // Vendors must see every one of their own items, including rejected
+        // ones and items they have made unavailable, so they can manage them.
+        const result = await menu
+            .find({ vendorId })
+            .sort({ createdAt: -1 }) 
+            .toArray();
+
+        res.send(result);
+
+    } catch (error) {
+        console.error("Get vendor menu error:", error);
+        res.status(500).send({ message: "Failed to fetch vendor menu" });
+    }
+});
 
 
+// ---------------- Update menu item ----------------
+app.patch('/menu/:id', verifyToken, verifyVendor, async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({ message: "Invalid menu item ID" });
+        }
+
+        const vendor = await users.findOne({ email: req.user.email });
+
+        if (!vendor) {
+            return res.status(404).send({ message: "Vendor not found" });
+        }
+
+        const vendorId = vendor._id.toString();
+        const filter = { _id: new ObjectId(id), vendorId }; 
+
+        const item = await menu.findOne(filter);
+
+        if (!item) {
+            return res.status(404).send({ message: "Menu item not found" });
+        }
+
+        const body = req.body || {};
+        const updates = {};
+
+       
+        for (const field of ["name", "category", "description", "location", "image"]) {
+            if (body[field] === undefined) continue;
+
+            if (typeof body[field] !== "string" || !body[field].trim()) {
+                return res.status(400).send({ message: `${field} cannot be empty` });
+            }
+
+            updates[field] = body[field].trim();
+        }
+
+        if (body.price !== undefined) {
+            const price = Number(body.price);
+
+            if (!Number.isFinite(price) || price <= 0) {
+                return res.status(400).send({ message: "Price must be a valid positive number" });
+            }
+
+            updates.price = price;
+        }
+
+       
+        if (Object.keys(updates).length > 0) {
+            updates.status = "pending";
+        }
+
+        if (body.isActive !== undefined) {
+            if (typeof body.isActive !== "boolean") {
+                return res.status(400).send({ message: "isActive must be true or false" });
+            }
+
+           
+            if (body.isActive && !item.isActive && vendor.premium !== true) {
+                const activeItems = await menu.countDocuments({ vendorId, isActive: true });
+
+                if (activeItems >= 3) {
+                    return res.status(403).send({
+                        message: "Free plan allows maximum 3 active menu items. Upgrade to Premium."
+                    });
+                }
+            }
+
+            updates.isActive = body.isActive;
+        }
+
+        if (Object.keys(updates).length === 0) {
+            return res.status(400).send({ message: "Nothing to update" });
+        }
+
+        updates.updatedAt = new Date();
+
+        await menu.updateOne(filter, { $set: updates });
+
+        res.send({ success: true, message: "Menu item updated" });
+
+    } catch (error) {
+        console.error("Update menu item error:", error);
+        res.status(500).send({ message: "Failed to update menu item" });
+    }
+});
+
+
+// ---------------- Delete menu item ----------------
+app.delete('/menu/:id', verifyToken, verifyVendor, async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({ message: "Invalid menu item ID" });
+        }
+
+        const vendor = await users.findOne({ email: req.user.email });
+
+        if (!vendor) {
+            return res.status(404).send({ message: "Vendor not found" });
+        }
+
+        const result = await menu.deleteOne({
+            _id: new ObjectId(id),
+            vendorId: vendor._id.toString() 
+        });
+
+        if (result.deletedCount === 0) {
+            return res.status(404).send({ message: "Menu item not found" });
+        }
+
+        res.send({ success: true, message: "Menu item deleted" });
+
+    } catch (error) {
+        console.error("Delete menu item error:", error);
+        res.status(500).send({ message: "Failed to delete menu item" });
+    }
+});
 
 
 
