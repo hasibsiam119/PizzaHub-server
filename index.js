@@ -53,8 +53,13 @@ const verifyToken = async (req, res, next) => {
     try {
         const { payload } = await jwtVerify(token, JWKS);
 
-        req.user = payload;
+        const user = await users.findOne({ email: payload.email });
 
+        if (user?.blocked) {
+            return res.status(403).send({ message: "Your account is blocked" });
+        }
+
+        req.user = payload;
         next();
     } catch (error) {
         return res.status(401).send({
@@ -659,6 +664,68 @@ app.patch('/vendor/orders/:id', verifyToken, verifyVendor, async (req, res) => {
     } catch (error) {
         console.error("Update order error:", error);
         res.status(500).send({ message: "Failed to update order" });
+    }
+});
+
+// admin 
+
+
+
+// all user , filter and search
+app.get('/admin/users', verifyToken, verifyAdmin, async (req, res) => {
+    try {
+        const { search, role } = req.query;
+        const query = {};
+
+        if (search) {
+            const text = String(search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+            query.$or = [
+                { name: { $regex: text, $options: "i" } },
+                { email: { $regex: text, $options: "i" } }
+            ];
+        }
+
+        if (role) {
+            query.role = role;
+        }
+
+        const result = await users.find(query).sort({ createdAt: -1 }).toArray();
+
+        res.send(result);
+
+    } catch (error) {
+        console.error("Get users error:", error);
+        res.status(500).send({ message: "Failed to fetch users" });
+    }
+});
+
+
+// block / unblock
+app.patch('/admin/users/:id', verifyToken, verifyAdmin, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { blocked } = req.body || {};
+
+        if (!ObjectId.isValid(id) || typeof blocked !== "boolean") {
+            return res.status(400).send({ message: "Invalid request" });
+        }
+
+      
+        const result = await users.updateOne(
+            { _id: new ObjectId(id), email: { $ne: req.user.email } },
+            { $set: { blocked } }
+        );
+
+        if (result.matchedCount === 0) {
+            return res.status(400).send({ message: "This user cannot be updated" });
+        }
+
+        res.send({ success: true, message: blocked ? "User blocked" : "User unblocked" });
+
+    } catch (error) {
+        console.error("Block user error:", error);
+        res.status(500).send({ message: "Failed to update user" });
     }
 });
 
