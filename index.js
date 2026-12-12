@@ -808,6 +808,36 @@ app.delete('/admin/menu/:id', verifyToken, verifyAdmin, async (req, res) => {
     }
 });
 
+//transactions
+
+app.get('/admin/transactions', verifyToken, verifyAdmin, async (req, res) => {
+    try {
+        const payments = await paymentCollection
+            .find()
+            .sort({ payment_date: -1 })
+            .toArray();
+
+        const result = await Promise.all(
+            payments.map(async (payment) => {
+                const vendor = ObjectId.isValid(payment.userId)
+                    ? await users.findOne(
+                        { _id: new ObjectId(payment.userId) },
+                        { projection: { name: 1, email: 1 } }
+                    )
+                    : null;
+
+                return { ...payment, vendor };
+            })
+        );
+
+        res.send(result);
+
+    } catch (error) {
+        console.error("Get transactions error:", error);
+        res.status(500).send({ message: "Failed to fetch transactions" });
+    }
+});
+
 
 
 
@@ -831,6 +861,7 @@ app.post("/payments/checkout-verify", async (req, res) => {
         customer_email,
         metadata,
         payment_intent,
+        amount_total,
     } = await stripe.checkout.sessions.retrieve(sessionId);
 
     // 1. Check if this is a used session
@@ -858,7 +889,8 @@ app.post("/payments/checkout-verify", async (req, res) => {
             userId: metadata.userId,
             payment_date: new Date(),
             payment_intent,
-            amount_total,
+            amount: amount_total / 100,   
+            plan: "Premium",
         };
 
         const result = await paymentCollection.insertOne(payment);
