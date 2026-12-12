@@ -26,6 +26,7 @@ export async function connectToMongoDB() {
 const connectedClient = await connectToMongoDB()
 const db = connectedClient.db("pizzahub");
 const menu = db.collection("menu")
+const orders = db.collection("orders")
 
 const users = db.collection("user");
 const paymentCollection = db.collection("payments")
@@ -198,7 +199,19 @@ app.get('/menu/:id', async (req, res) => {
             });
         }
 
-        res.send(result);
+        // Expose the vendor's plan so the storefront can badge premium vendors.
+        let vendorPremium = false;
+
+        if (ObjectId.isValid(result.vendorId)) {
+            const vendor = await users.findOne(
+                { _id: new ObjectId(result.vendorId) },
+                { projection: { premium: 1 } }
+            );
+
+            vendorPremium = vendor?.premium === true;
+        }
+
+        res.send({ ...result, vendorPremium });
 
     } catch (error) {
         res.status(500).send({
@@ -456,6 +469,129 @@ app.delete('/menu/:id', verifyToken, verifyVendor, async (req, res) => {
     } catch (error) {
         console.error("Delete menu item error:", error);
         res.status(500).send({ message: "Failed to delete menu item" });
+    }
+});
+
+// ---------------- Orders ----------------
+
+
+app.post('/orders', verifyToken, async (req, res) => {
+    try {
+        const { menuId, deliveryDate, deliveryAddress } = req.body;
+
+        if (!ObjectId.isValid(menuId) || !deliveryDate || !deliveryAddress?.trim()) {
+            return res.status(400).send({ message: "All fields are required" });
+        }
+
+        const date = new Date(deliveryDate);
+
+        if (Number.isNaN(date.getTime())) {
+            return res.status(400).send({ message: "Invalid delivery date" });
+        }
+
+        const item = await menu.findOne({
+            _id: new ObjectId(menuId),
+            status: "approved",
+            isActive: true
+        });
+
+        if (!item) {
+            return res.status(404).send({ message: "Menu item not found" });
+        }
+
+        const result = await orders.insertOne({
+            menuId,
+            itemName: item.name,
+            itemImage: item.image,
+            price: item.price,
+            vendorId: item.vendorId,
+            vendorName: item.vendorName,
+            userEmail: req.user.email,
+            deliveryDate: date,
+            deliveryAddress: deliveryAddress.trim(),
+            status: "pending",
+            requestDate: new Date()
+        });
+
+        res.status(201).send({ success: true, insertedId: result.insertedId });
+
+    } catch (error) {
+        console.error("Create order error:", error);
+        res.status(500).send({ message: "Failed to create order" });
+    }
+});
+
+
+//order get api
+app.get('/orders', verifyToken, async (req, res) => {
+    try {
+        const result = await orders
+            .find({ userEmail: req.user.email })
+            .sort({ requestDate: -1 })
+            .toArray();
+
+        res.send(result);
+
+    } catch (error) {
+        console.error("Get orders error:", error);
+        res.status(500).send({ message: "Failed to fetch orders" });
+    }
+});
+
+// order details
+app.get('/orders/:id', verifyToken, async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({ message: "Invalid order ID" });
+        }
+
+        const order = await orders.findOne({
+            _id: new ObjectId(id),
+            userEmail: req.user.email
+        });
+
+        if (!order) {
+            return res.status(404).send({ message: "Order not found" });
+        }
+
+        res.send(order);
+
+    } catch (error) {
+        console.error("Get order error:", error);
+        res.status(500).send({ message: "Failed to fetch order" });
+    }
+});
+
+
+// pending order cancel
+app.patch('/orders/:id/cancel', verifyToken, async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({ message: "Invalid order ID" });
+        }
+
+        const result = await orders.updateOne(
+            {
+                _id: new ObjectId(id),
+                userEmail: req.user.email,  
+                status: "pending"           
+            },
+            { $set: { status: "cancelled", cancelledAt: new Date() } }
+        );
+
+        if (result.modifiedCount === 0) {
+            return res.status(400).send({ message: "This order cannot be cancelled" });
+        }
+
+        res.send({ success: true, message: "Order cancelled" });
+
+    } catch (error) {
+        console.error("Cancel order error:", error);
+        res.status(500).send({ message: "Failed to cancel order" });
     }
 });
 
