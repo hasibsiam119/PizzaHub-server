@@ -26,8 +26,9 @@ export async function connectToMongoDB() {
 const connectedClient = await connectToMongoDB()
 const db = connectedClient.db("pizzahub");
 const menu = db.collection("menu")
-const menuItems = db.collection("menuItems");
+
 const users = db.collection("user");
+const paymentCollection = db.collection("payments")
 
 
 
@@ -254,10 +255,10 @@ app.post('/menu', verifyToken, verifyVendor, async (req, res) => {
         }
 
         // Get vendor plan
-        const isPremium = vendor.plan === "premium";
+        const isPremium = vendor.premium === true;
 
         // Count active menu items
-        const activeItems = await menuItems.countDocuments({
+        const activeItems = await menu.countDocuments({
             vendorId: vendor._id?.toString() || vendor.id,
             isActive: true
         });
@@ -287,7 +288,7 @@ app.post('/menu', verifyToken, verifyVendor, async (req, res) => {
             createdAt: new Date()
         };
 
-        const result = await menuItems.insertOne(newMenuItem);
+        const result = await menu.insertOne(newMenuItem);
 
         res.status(201).send({
             success: true,
@@ -303,6 +304,10 @@ app.post('/menu', verifyToken, verifyVendor, async (req, res) => {
         });
     }
 });
+
+
+
+
 
 
 
