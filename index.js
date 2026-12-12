@@ -731,6 +731,85 @@ app.patch('/admin/users/:id', verifyToken, verifyAdmin, async (req, res) => {
 
 
 
+// all menu item serach and filter
+
+app.get('/admin/menu', verifyToken, verifyAdmin, async (req, res) => {
+    try {
+        const { search, status, category } = req.query;
+        const query = {};
+
+        if (search) {
+            const text = String(search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            query.name = { $regex: text, $options: "i" };
+        }
+
+        if (status) query.status = status;
+        if (category) query.category = category;
+
+        const result = await menu.find(query).sort({ createdAt: -1 }).toArray();
+
+        res.send(result);
+
+    } catch (error) {
+        console.error("Get admin menu error:", error);
+        res.status(500).send({ message: "Failed to fetch menu items" });
+    }
+});
+
+
+// approve, reject or status change
+app.patch('/admin/menu/:id', verifyToken, verifyAdmin, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { status } = req.body || {};
+
+        if (!ObjectId.isValid(id) || !["pending", "approved", "rejected"].includes(status)) {
+            return res.status(400).send({ message: "Invalid request" });
+        }
+
+        const result = await menu.updateOne(
+            { _id: new ObjectId(id) },
+            { $set: { status, updatedAt: new Date() } }
+        );
+
+        if (result.matchedCount === 0) {
+            return res.status(404).send({ message: "Menu item not found" });
+        }
+
+        res.send({ success: true, message: `Item ${status}` });
+
+    } catch (error) {
+        console.error("Update item status error:", error);
+        res.status(500).send({ message: "Failed to update status" });
+    }
+});
+
+
+// item delete
+app.delete('/admin/menu/:id', verifyToken, verifyAdmin, async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({ message: "Invalid menu item ID" });
+        }
+
+        const result = await menu.deleteOne({ _id: new ObjectId(id) });
+
+        if (result.deletedCount === 0) {
+            return res.status(404).send({ message: "Menu item not found" });
+        }
+
+        res.send({ success: true, message: "Menu item deleted" });
+
+    } catch (error) {
+        console.error("Admin delete item error:", error);
+        res.status(500).send({ message: "Failed to delete item" });
+    }
+});
+
+
+
 
 
 
@@ -779,6 +858,7 @@ app.post("/payments/checkout-verify", async (req, res) => {
             userId: metadata.userId,
             payment_date: new Date(),
             payment_intent,
+            amount_total,
         };
 
         const result = await paymentCollection.insertOne(payment);
