@@ -179,6 +179,23 @@ app.get('/menu', async (req, res) => {
     res.send(result);
 });
 
+// ---------------- Featured Menu ----------------
+
+app.get('/menu/featured', async (req, res) => {
+    try {
+        const result = await menu
+            .find({ status: "approved", isActive: true })
+            .sort({ createdAt: -1 })
+            .limit(6)
+            .toArray();
+
+        res.send(result);
+
+    } catch (error) {
+        console.error("Get featured menu error:", error);
+        res.status(500).send({ message: "Failed to fetch featured items" });
+    }
+});
 
 
 app.get('/menu/:id', async (req, res) => {
@@ -224,6 +241,9 @@ app.get('/menu/:id', async (req, res) => {
         });
     }
 });
+
+
+
 
 
 app.post('/menu', verifyToken, verifyVendor, async (req, res) => {
