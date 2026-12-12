@@ -596,6 +596,72 @@ app.patch('/orders/:id/cancel', verifyToken, async (req, res) => {
 });
 
 
+// ---------------- Vendor Orders ----------------
+
+
+app.get('/vendor/orders', verifyToken, verifyVendor, async (req, res) => {
+    try {
+        const vendor = await users.findOne({ email: req.user.email });
+
+        if (!vendor) {
+            return res.status(404).send({ message: "Vendor not found" });
+        }
+
+        const result = await orders
+            .find({ vendorId: vendor._id.toString() })
+            .sort({ requestDate: -1 })
+            .toArray();
+
+        res.send(result);
+
+    } catch (error) {
+        console.error("Get vendor orders error:", error);
+        res.status(500).send({ message: "Failed to fetch orders" });
+    }
+});
+
+
+
+app.patch('/vendor/orders/:id', verifyToken, verifyVendor, async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { status } = req.body || {};
+
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).send({ message: "Invalid order ID" });
+        }
+
+        if (!["accepted", "rejected"].includes(status)) {
+            return res.status(400).send({ message: "Status must be accepted or rejected" });
+        }
+
+        const vendor = await users.findOne({ email: req.user.email });
+
+        if (!vendor) {
+            return res.status(404).send({ message: "Vendor not found" });
+        }
+
+        const result = await orders.updateOne(
+            {
+                _id: new ObjectId(id),
+                vendorId: vendor._id.toString(),   
+                status: "pending"                  
+            },
+            { $set: { status, updatedAt: new Date() } }
+        );
+
+        if (result.modifiedCount === 0) {
+            return res.status(400).send({ message: "This order cannot be updated" });
+        }
+
+        res.send({ success: true, message: `Order ${status}` });
+
+    } catch (error) {
+        console.error("Update order error:", error);
+        res.status(500).send({ message: "Failed to update order" });
+    }
+});
+
 
 
 
