@@ -9,8 +9,35 @@ import Stripe from "stripe";
 const app = express();
 const PORT = process.env.PORT || 8000;
 app.use(cors());
-app.use(express.json());
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+app.post("/webhook", express.raw({ type: "application/json" }), async (req, res) => {
+    let event;
+
+    try {
+        event = stripe.webhooks.constructEvent(
+            req.body,
+            req.headers["stripe-signature"],
+            process.env.STRIPE_WEBHOOK_SECRET
+        );
+    } catch (error) {
+        console.error("Webhook signature error:", error.message);
+        return res.status(400).send({ message: "Invalid signature" });
+    }
+
+    try {
+        if (event.type === "checkout.session.completed") {
+            await activatePremium(event.data.object);
+        }
+
+        res.send({ received: true });
+
+    } catch (error) {
+        console.error("Webhook error:", error);
+        res.status(500).send({ message: "Webhook failed" });
+    }
+});
+
+app.use(express.json());
 
 const client = new MongoClient(process.env.BETTER_AUTH_DB_URL);
 export async function connectToMongoDB() {
@@ -30,6 +57,40 @@ const orders = db.collection("orders")
 
 const users = db.collection("user");
 const paymentCollection = db.collection("payments")
+
+paymentCollection.createIndex({ sessionId: 1 }, { unique: true }).catch(console.error);
+
+async function activatePremium(session) {
+    const userId = session.metadata?.userId;
+
+    if (session.payment_status !== "paid" || !ObjectId.isValid(userId)) {
+        return false;
+    }
+
+    await paymentCollection.updateOne(
+        { sessionId: session.id },
+        {
+            $setOnInsert: {
+                status: session.status,
+                payment_status: session.payment_status,
+                customer_email: session.customer_email,
+                userId,
+                payment_date: new Date(),
+                payment_intent: session.payment_intent,
+                amount: session.amount_total / 100,
+                plan: "Premium"
+            }
+        },
+        { upsert: true }
+    );
+
+    await users.updateOne(
+        { _id: new ObjectId(userId) },
+        { $set: { premium: true } }
+    );
+
+    return true;
+}
 
 
 
@@ -68,82 +129,16 @@ const verifyToken = async (req, res, next) => {
     }
 };
 
-// ---------------- Admin Middleware ----------------
-
-const verifyAdmin = async (req, res, next) => {
-
-    const authHeader = req.headers.authorization;
-
-    if (!authHeader) {
-        return res.status(401).send({ msg: "Unauthorized!" });
+const verifyRole = (role) => (req, res, next) => {
+    if (req.user?.role !== role) {
+        return res.status(403).send({ message: "Forbidden access" });
     }
-
-    const token = authHeader.split(" ")[1];
-
-    if (!token) {
-        return res.status(401).send({ msg: "Unauthorized!" });
-    }
-
-    const JWKS = createRemoteJWKSet(
-        new URL(`${process.env.CLIENT_URL}/api/auth/jwks`),
-    );
-
-    try {
-        const { payload } = await jwtVerify(token, JWKS);
-
-        // শুধুমাত্র admin রোল থাকলে অনুমতি
-        if (payload.role !== "admin") {
-            return res.status(403).send({
-                msg: "আপনি অ্যাডমিন নন! এই কাজটি করার অনুমতি আপনার নেই।",
-            });
-        }
-
-        req.user = payload;
-        next();
-
-    } catch (error) {
-        return res.status(500).send({ msg: "Server Error!" });
-    }
+    next();
 };
 
-
-// ---------------- Vendor Middleware ----------------
-
-const verifyVendor = async (req, res, next) => {
-
-    const authHeader = req.headers.authorization;
-
-    if (!authHeader) {
-        return res.status(401).send({ msg: "Unauthorized!" });
-    }
-
-    const token = authHeader.split(" ")[1];
-
-    if (!token) {
-        return res.status(401).send({ msg: "Unauthorized!" });
-    }
-
-    const JWKS = createRemoteJWKSet(
-        new URL(`${process.env.CLIENT_URL}/api/auth/jwks`),
-    );
-
-    try {
-        const { payload } = await jwtVerify(token, JWKS);
-
-        // শুধুমাত্র vendor রোল থাকলে অনুমতি
-        if (payload.role !== "vendor") {
-            return res.status(403).send({
-                msg: "আপনি vendor নন! এই কাজটি করার অনুমতি আপনার নেই।",
-            });
-        }
-
-        req.user = payload;
-        next();
-
-    } catch (error) {
-        return res.status(500).send({ msg: "Server Error!" });
-    }
-};
+const verifyAdmin = verifyRole("admin");
+const verifyVendor = verifyRole("vendor");
+const verifyCustomer = verifyRole("customer");
 
 
 
@@ -195,11 +190,29 @@ app.get('/menu', async (req, res) => {
 
 app.get('/menu/featured', async (req, res) => {
     try {
-        const result = await menu
-            .find({ status: "approved", isActive: true })
+        const premiumVendors = await users
+            .find({ premium: true }, { projection: { _id: 1 } })
+            .toArray();
+
+        const ids = premiumVendors.map((vendor) => vendor._id.toString());
+        const base = { status: "approved", isActive: true };
+
+        const premiumItems = await menu
+            .find({ ...base, vendorId: { $in: ids } })
             .sort({ createdAt: -1 })
             .limit(6)
             .toArray();
+
+        const otherItems = await menu
+            .find({ ...base, vendorId: { $nin: ids } })
+            .sort({ createdAt: -1 })
+            .limit(6)
+            .toArray();
+
+        const result = [
+            ...premiumItems.map((item) => ({ ...item, vendorPremium: true })),
+            ...otherItems
+        ].slice(0, 6);
 
         res.send(result);
 
@@ -332,7 +345,7 @@ app.post('/menu', verifyToken, verifyVendor, async (req, res) => {
             images: Array.isArray(images) ? images.filter((url) => typeof url === "string" && url.trim()) : [],
 
             vendorId: vendor._id?.toString() || vendor.id,
-            vendorName: vendor.name,
+            vendorName: vendor.businessName || vendor.name,
 
             status: "pending",
             isActive: true,
@@ -517,7 +530,7 @@ app.delete('/menu/:id', verifyToken, verifyVendor, async (req, res) => {
 // ---------------- Orders ----------------
 
 
-app.post('/orders', verifyToken, async (req, res) => {
+app.post('/orders', verifyToken, verifyCustomer, async (req, res) => {
     try {
         if (req.user.role !== "customer") {
             return res.status(403).send({ message: "Only customers can place orders" });
@@ -545,6 +558,23 @@ app.post('/orders', verifyToken, async (req, res) => {
             return res.status(404).send({ message: "Menu item not found" });
         }
 
+        const start = new Date(date);
+        start.setUTCHours(0, 0, 0, 0);
+        const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+
+        const duplicate = await orders.findOne({
+            userEmail: req.user.email,
+            menuId,
+            deliveryDate: { $gte: start, $lt: end },
+            status: { $in: ["pending", "accepted"] }
+        });
+
+        if (duplicate) {
+            return res.status(409).send({
+                message: "You already have an order for this item on this date"
+            });
+        }
+
         const result = await orders.insertOne({
             menuId,
             itemName: item.name,
@@ -570,7 +600,7 @@ app.post('/orders', verifyToken, async (req, res) => {
 });
 
 //order get api
-app.get('/orders', verifyToken, async (req, res) => {
+app.get('/orders', verifyToken, verifyCustomer, async (req, res) => {
     try {
         const result = await orders
             .find({ userEmail: req.user.email })
@@ -587,7 +617,7 @@ app.get('/orders', verifyToken, async (req, res) => {
 
 // ---------------- Customer: Overview ----------------
 
-app.get('/orders/overview', verifyToken, async (req, res) => {
+app.get('/orders/overview', verifyToken, verifyCustomer, async (req, res) => {
     try {
         const userEmail = req.user.email;
 
@@ -607,7 +637,7 @@ app.get('/orders/overview', verifyToken, async (req, res) => {
 });
 
 // order details
-app.get('/orders/:id', verifyToken, async (req, res) => {
+app.get('/orders/:id', verifyToken, verifyCustomer, async (req, res) => {
     try {
         const { id } = req.params;
 
@@ -634,7 +664,7 @@ app.get('/orders/:id', verifyToken, async (req, res) => {
 
 
 // pending order cancel
-app.patch('/orders/:id/cancel', verifyToken, async (req, res) => {
+app.patch('/orders/:id/cancel', verifyToken, verifyCustomer, async (req, res) => {
     try {
         const { id } = req.params;
 
@@ -980,83 +1010,25 @@ app.get('/vendor/overview', verifyToken, verifyVendor, async (req, res) => {
 
 
 app.post("/payments/checkout-verify", async (req, res) => {
-    const { sessionId } = req.body;
+    try {
+        const { sessionId } = req.body;
 
-    if (!sessionId) {
-        return res.send({
-            success: false,
-            message: "Session ID is required",
-        });
-    }
-
-    const {
-        status,
-        payment_status,
-        customer_email,
-        metadata,
-        payment_intent,
-        amount_total,
-    } = await stripe.checkout.sessions.retrieve(sessionId);
-
-    // 1. Check if this is a used session
-    // 2. Check if the session ID belongs to the currently logged-in user
-    // 3. Insert sessionId into the payment Collection
-    // 4. Update user information as a premium user
-
-    if (status === "complete" && payment_status === "paid") {
-        const sessionQuery = { sessionId };
-
-        const existingPayment = await paymentCollection.findOne(sessionQuery);
-
-        if (existingPayment) {
-            return res.send({
-                success: false,
-                message: "Payment already verified",
-            });
+        if (!sessionId) {
+            return res.status(400).send({ success: false, message: "Session ID is required" });
         }
 
-        const payment = {
-            sessionId,
-            status,
-            payment_status,
-            customer_email,
-            userId: metadata.userId,
-            payment_date: new Date(),
-            payment_intent,
-            amount: amount_total / 100,   
-            plan: "Premium",
-        };
-
-        const result = await paymentCollection.insertOne(payment);
-
-        // Update the user table
-        const query = {
-            _id: new ObjectId(metadata.userId),
-        };
-
-        console.log("Updating user to premium:", query);
-
-        const updatedDoc = {
-            $set: {
-                premium: true,
-            },
-        };
-
-        const updateResult = await users.updateOne(query, updatedDoc);
+        const session = await stripe.checkout.sessions.retrieve(sessionId);
+        const success = await activatePremium(session);
 
         res.send({
-            success: true,
-            result,
-            updateResult,
+            success,
+            message: success ? "Payment verified" : "Payment verification failed"
         });
 
-        return;
+    } catch (error) {
+        console.error("Verify payment error:", error);
+        res.status(500).send({ success: false, message: "Payment verification failed" });
     }
-
-    res.send({
-        success: false,
-        message: "Payment verification failed",
-    });
 });
 
 
