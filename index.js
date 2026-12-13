@@ -164,7 +164,8 @@ app.get('/menu', async (req, res) => {
         };
 
         if (search) {
-            query.name = { $regex: search, $options: "i" };
+            const text = String(search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            query.name = { $regex: text, $options: "i" };
         }
 
         if (category) {
@@ -175,12 +176,12 @@ app.get('/menu', async (req, res) => {
             query.location = location;
         }
 
-        const cursor = menu.find(query);
+        let sortBy = { createdAt: -1, _id: -1 };
 
-        if (sort === "price_asc") cursor.sort({ price: 1 });
-        if (sort === "price_desc") cursor.sort({ price: -1 });
+        if (sort === "price_asc") sortBy = { price: 1 };
+        if (sort === "price_desc") sortBy = { price: -1 };
 
-        const result = await cursor.toArray();
+        const result = await menu.find(query).sort(sortBy).toArray();
 
         res.send(result);
 
@@ -265,7 +266,8 @@ app.post('/menu', verifyToken, verifyVendor, async (req, res) => {
             description,
             price,
             location,
-            image
+            image,
+            images
         } = req.body;
 
         // Required field validation
@@ -327,6 +329,7 @@ app.post('/menu', verifyToken, verifyVendor, async (req, res) => {
             price: itemPrice,
             location: location.trim(),
             image: image.trim(),
+            images: Array.isArray(images) ? images.filter((url) => typeof url === "string" && url.trim()) : [],
 
             vendorId: vendor._id?.toString() || vendor.id,
             vendorName: vendor.name,
@@ -434,6 +437,9 @@ app.patch('/menu/:id', verifyToken, verifyVendor, async (req, res) => {
 
             updates.price = price;
         }
+        if (Array.isArray(body.images)) {
+            updates.images = body.images.filter((url) => typeof url === "string" && url.trim());
+        }
 
        
         if (Object.keys(updates).length > 0) {
@@ -513,7 +519,11 @@ app.delete('/menu/:id', verifyToken, verifyVendor, async (req, res) => {
 
 app.post('/orders', verifyToken, async (req, res) => {
     try {
-        const { menuId, deliveryDate, deliveryAddress } = req.body;
+        if (req.user.role !== "customer") {
+            return res.status(403).send({ message: "Only customers can place orders" });
+        }
+
+        const { menuId, deliveryDate, deliveryAddress, message } = req.body;
 
         if (!ObjectId.isValid(menuId) || !deliveryDate || !deliveryAddress?.trim()) {
             return res.status(400).send({ message: "All fields are required" });
@@ -543,6 +553,8 @@ app.post('/orders', verifyToken, async (req, res) => {
             vendorId: item.vendorId,
             vendorName: item.vendorName,
             userEmail: req.user.email,
+            customerName: req.user.name,
+            message: message?.trim() || "",
             deliveryDate: date,
             deliveryAddress: deliveryAddress.trim(),
             status: "pending",
@@ -557,7 +569,6 @@ app.post('/orders', verifyToken, async (req, res) => {
     }
 });
 
-
 //order get api
 app.get('/orders', verifyToken, async (req, res) => {
     try {
@@ -571,6 +582,27 @@ app.get('/orders', verifyToken, async (req, res) => {
     } catch (error) {
         console.error("Get orders error:", error);
         res.status(500).send({ message: "Failed to fetch orders" });
+    }
+});
+
+// ---------------- Customer: Overview ----------------
+
+app.get('/orders/overview', verifyToken, async (req, res) => {
+    try {
+        const userEmail = req.user.email;
+
+        const [total, pending, accepted, rejected] = await Promise.all([
+            orders.countDocuments({ userEmail }),
+            orders.countDocuments({ userEmail, status: "pending" }),
+            orders.countDocuments({ userEmail, status: "accepted" }),
+            orders.countDocuments({ userEmail, status: "rejected" })
+        ]);
+
+        res.send({ total, pending, accepted, rejected });
+
+    } catch (error) {
+        console.error("Get customer overview error:", error);
+        res.status(500).send({ message: "Failed to fetch overview" });
     }
 });
 
@@ -904,26 +936,7 @@ app.get('/admin/overview', verifyToken, verifyAdmin, async (req, res) => {
     }
 });
 
-// ---------------- Customer: Overview ----------------
 
-app.get('/orders/overview', verifyToken, async (req, res) => {
-    try {
-        const userEmail = req.user.email;
-
-        const [total, pending, accepted, rejected] = await Promise.all([
-            orders.countDocuments({ userEmail }),
-            orders.countDocuments({ userEmail, status: "pending" }),
-            orders.countDocuments({ userEmail, status: "accepted" }),
-            orders.countDocuments({ userEmail, status: "rejected" })
-        ]);
-
-        res.send({ total, pending, accepted, rejected });
-
-    } catch (error) {
-        console.error("Get customer overview error:", error);
-        res.status(500).send({ message: "Failed to fetch overview" });
-    }
-});
 
 // ---------------- Vendor: Overview ----------------
 
