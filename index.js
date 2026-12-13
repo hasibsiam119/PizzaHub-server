@@ -155,28 +155,39 @@ app.get('/', (req, res) => {
 //menu
 
 app.get('/menu', async (req, res) => {
-    const { search, category, location } = req.query;
+    try {
+        const { search, category, location, sort } = req.query;
 
-    const query = {
-        status: "approved",
-        isActive: true
-    };
+        const query = {
+            status: "approved",
+            isActive: true
+        };
 
-    if (search) {
-        query.name = { $regex: search, $options: "i" };
+        if (search) {
+            query.name = { $regex: search, $options: "i" };
+        }
+
+        if (category) {
+            query.category = category;
+        }
+
+        if (location) {
+            query.location = location;
+        }
+
+        const cursor = menu.find(query);
+
+        if (sort === "price_asc") cursor.sort({ price: 1 });
+        if (sort === "price_desc") cursor.sort({ price: -1 });
+
+        const result = await cursor.toArray();
+
+        res.send(result);
+
+    } catch (error) {
+        console.error("Get menu error:", error);
+        res.status(500).send({ message: "Failed to fetch menu" });
     }
-
-    if (category) {
-        query.category = category;
-    }
-
-    if (location) {
-        query.location = location;
-    }
-
-    const result = await menu.find(query).toArray();
-
-    res.send(result);
 });
 
 // ---------------- Featured Menu ----------------
@@ -855,6 +866,96 @@ app.get('/admin/transactions', verifyToken, verifyAdmin, async (req, res) => {
     } catch (error) {
         console.error("Get transactions error:", error);
         res.status(500).send({ message: "Failed to fetch transactions" });
+    }
+});
+
+// ---------------- Admin: Overview ----------------
+
+app.get('/admin/overview', verifyToken, verifyAdmin, async (req, res) => {
+    try {
+        const [
+            totalUsers,
+            totalVendors,
+            totalCustomers,
+            totalMenuItems,
+            pendingMenuItems,
+            totalTransactions
+        ] = await Promise.all([
+            users.countDocuments(),
+            users.countDocuments({ role: "vendor" }),
+            users.countDocuments({ role: "customer" }),
+            menu.countDocuments(),
+            menu.countDocuments({ status: "pending" }),
+            paymentCollection.countDocuments()
+        ]);
+
+        res.send({
+            totalUsers,
+            totalVendors,
+            totalCustomers,
+            totalMenuItems,
+            pendingMenuItems,
+            totalTransactions
+        });
+
+    } catch (error) {
+        console.error("Get overview error:", error);
+        res.status(500).send({ message: "Failed to fetch overview" });
+    }
+});
+
+// ---------------- Customer: Overview ----------------
+
+app.get('/orders/overview', verifyToken, async (req, res) => {
+    try {
+        const userEmail = req.user.email;
+
+        const [total, pending, accepted, rejected] = await Promise.all([
+            orders.countDocuments({ userEmail }),
+            orders.countDocuments({ userEmail, status: "pending" }),
+            orders.countDocuments({ userEmail, status: "accepted" }),
+            orders.countDocuments({ userEmail, status: "rejected" })
+        ]);
+
+        res.send({ total, pending, accepted, rejected });
+
+    } catch (error) {
+        console.error("Get customer overview error:", error);
+        res.status(500).send({ message: "Failed to fetch overview" });
+    }
+});
+
+// ---------------- Vendor: Overview ----------------
+
+app.get('/vendor/overview', verifyToken, verifyVendor, async (req, res) => {
+    try {
+        const vendor = await users.findOne({ email: req.user.email });
+
+        if (!vendor) {
+            return res.status(404).send({ message: "Vendor not found" });
+        }
+
+        const vendorId = vendor._id.toString();
+
+        const [totalMenuItems, activeMenuItems, pendingOrders, acceptedOrders] =
+            await Promise.all([
+                menu.countDocuments({ vendorId }),
+                menu.countDocuments({ vendorId, isActive: true }),
+                orders.countDocuments({ vendorId, status: "pending" }),
+                orders.countDocuments({ vendorId, status: "accepted" })
+            ]);
+
+        res.send({
+            totalMenuItems,
+            activeMenuItems,
+            pendingOrders,
+            acceptedOrders,
+            plan: vendor.premium === true ? "Premium" : "Free"
+        });
+
+    } catch (error) {
+        console.error("Get vendor overview error:", error);
+        res.status(500).send({ message: "Failed to fetch overview" });
     }
 });
 
