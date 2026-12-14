@@ -4,10 +4,10 @@ PizzaHub is a pizza marketplace with three roles: **customer**, **vendor** and *
 
 ## Links
 
-- Live website: <LIVE_URL>
-- Live API: <API_URL>
-- Client repo: <CLIENT_REPO_URL>
-- Server repo: <SERVER_REPO_URL>
+- Live website: [LIVE_URL](https://pizza-hub-by-hasib.vercel.app/)
+- Live API: [API_URL](https://pizza-hub-server-silk.vercel.app/)
+- Client repo: [CLIENT_REPO_URL](https://github.com/hasibsiam119/pizzaHub-client)
+- Server repo: [SERVER_REPO_URL](https://github.com/hasibsiam119/PizzaHub-server)
 
 ## Important Features
 
